@@ -104,7 +104,7 @@ export function UpdateProvider({ children, bridge: injected }: { children: React
     live.current = true;
     if (!bridge) return () => { live.current = false; };
     const first = setTimeout(() => void check(), 3000);
-    const timer = setInterval(() => void check(), 6 * AUTO_CHECK_MS);
+    const timer = setInterval(() => void check(), AUTO_CHECK_MS);
     const subscription = AppState.addEventListener("change", (next) => {
       if (next !== "active") return;
       // Back from Android's permission screen: continue straight to the installer.

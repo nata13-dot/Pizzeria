@@ -37,6 +37,10 @@ if (!process.env.ANDROID_HOME) {
   if (await stat(sdk).catch(() => null)) process.env.ANDROID_HOME = sdk;
 }
 
+// La APK habla con el servidor de producción salvo que se indique otro (p. ej. pruebas con adb reverse).
+process.env.EXPO_PUBLIC_API_URL ||= "https://api.espinazodeldiablo.site/api/v2";
+console.log(`API de esta versión: ${process.env.EXPO_PUBLIC_API_URL}`);
+
 const gradle = await readFile(gradlePath, "utf8");
 const current = Number(gradle.match(/versionCode\s+(\d+)/)?.[1]);
 if (!current) throw new Error("No encontré versionCode en android/app/build.gradle");
@@ -76,7 +80,7 @@ console.log(`\nAPK:      ${apkPath}\nManifest: ${manifestPath}`);
 
 if (flag("--publish")) {
   const body = `${notes.map((note) => `- ${note}`).join("\n")}\n\nLa app instalada detecta esta versión sola. Para instalarla a mano, descarga ${apkName}.`;
-  run("gh", ["release", "create", tag, apkPath, manifestPath, "--repo", repo, "--title", `Pizzería POS ${versionName}`, "--notes", body, "--latest"]);
+  run("gh", ["release", "create", tag, apkPath, manifestPath, "--repo", repo, "--title", `Pizzería POS ${versionName}`, "--notes", body, "--target", "v2", "--latest"]);
   console.log(`\nPublicada ${tag}. Los equipos la verán en menos de una hora.`);
 } else {
   console.log("\nNo se publicó. Para publicarla (solo el día del cambio): npm run release:android -- --skip-build --publish");
