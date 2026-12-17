@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Pizzería POS</string>
+    <string name="title_activity_main">Pizzería POS</string>
+    <string name="package_name">com.nata13dot.pizzeriapos</string>
+    <string name="custom_url_scheme">com.nata13dot.pizzeriapos</string>
+</resources>

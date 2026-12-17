@@ -11,6 +11,7 @@ import android.os.Build;
 import android.print.PrintDocumentAdapter;
 import android.print.PrintManager;
 import android.text.Html;
+import android.util.Base64;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.EditText;
@@ -130,13 +131,54 @@ public class DevicePrintPlugin extends Plugin {
         });
     }
 
+    /**
+     * Ticket como imagen de 1 bit (la arma la app a partir del mismo diseño de la pantalla).
+     * Se manda con GS v 0 en franjas para no llenar la memoria de las impresoras pequeñas.
+     */
+    @PluginMethod public void printRaster(PluginCall call) {
+        String data = call.getString("data"); Integer widthBytes = call.getInt("widthBytes"); Integer height = call.getInt("height"); Integer width = call.getInt("paperWidth", 80);
+        String type = prefs().getString("type", "");
+        if (type.isEmpty()) { call.reject("No hay una impresora térmica configurada. Pulsa ‘Configurar impresora’. "); return; }
+        if (data == null || widthBytes == null || height == null || widthBytes < 1 || widthBytes > 72 || height < 1 || height > 30000) { call.reject("El ticket no contiene información para imprimir."); return; }
+        byte[] pixels;
+        try { pixels = Base64.decode(data, Base64.DEFAULT); } catch (IllegalArgumentException error) { call.reject("El ticket no contiene información para imprimir."); return; }
+        if (pixels.length != widthBytes * height) { call.reject("El ticket no contiene información para imprimir."); return; }
+        prefs().edit().putInt("paperWidth", width != null && width == 58 ? 58 : 80).apply();
+        final int w = widthBytes, h = height;
+        executor.execute(() -> {
+            try {
+                byte[] ticket = rasterTicket(pixels, w, h);
+                if ("bluetooth".equals(type)) printBluetooth(ticket); else if ("tcp".equals(type)) printTcp(ticket); else throw new Exception("Tipo de impresora incompatible.");
+                JSObject result = new JSObject(); result.put("printed", true); result.put("printer", prefs().getString("name", "Impresora térmica")); call.resolve(result);
+            } catch (SecurityException error) { call.reject("Falta permiso de Bluetooth. Permite dispositivos cercanos en la configuración de Android.", error); }
+            catch (Exception error) { call.reject(readablePrintError(type, error), error); }
+        });
+    }
+
+    private byte[] rasterTicket(byte[] pixels, int widthBytes, int height) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        bytes.write(new byte[] { 0x1B, 0x40 });
+        final int band = 128;
+        for (int top = 0; top < height; top += band) {
+            int rows = Math.min(band, height - top);
+            bytes.write(new byte[] { 0x1D, 0x76, 0x30, 0x00, (byte) (widthBytes & 0xFF), (byte) ((widthBytes >> 8) & 0xFF), (byte) (rows & 0xFF), (byte) ((rows >> 8) & 0xFF) });
+            bytes.write(pixels, top * widthBytes, rows * widthBytes);
+        }
+        bytes.write(new byte[] { 0x1B, 0x64, 0x04 });
+        bytes.write(new byte[] { 0x1D, 0x56, 0x41, 0x08 });
+        return bytes.toByteArray();
+    }
+
     private void printBluetooth(byte[] ticket) throws Exception {
         BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
         if (adapter == null) throw new Exception("Este dispositivo no dispone de Bluetooth.");
         if (!adapter.isEnabled()) throw new Exception("Bluetooth está desactivado.");
         BluetoothDevice device = adapter.getRemoteDevice(prefs().getString("address", "")); adapter.cancelDiscovery();
         try (BluetoothSocket socket = device.createRfcommSocketToServiceRecord(SPP_UUID)) {
-            socket.connect(); OutputStream output = socket.getOutputStream(); output.write(ticket); output.flush();
+            socket.connect(); OutputStream output = socket.getOutputStream();
+            // Por partes: las impresoras Bluetooth económicas pierden datos si se les manda todo de golpe.
+            for (int i = 0; i < ticket.length; i += 512) { output.write(ticket, i, Math.min(512, ticket.length - i)); output.flush(); Thread.sleep(20); }
+            Thread.sleep(400); // dejar que termine de recibir antes de cerrar la conexión
         }
     }
 

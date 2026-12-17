@@ -6,6 +6,8 @@ import android.os.Build;
 import android.view.View;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewFeature;
 import com.getcapacitor.BridgeActivity;
@@ -15,6 +17,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(DevicePrintPlugin.class);
         registerPlugin(NotificationTonePlugin.class);
+        registerPlugin(AppUpdatePlugin.class);
         super.onCreate(savedInstanceState);
         WebView webView = getBridge().getWebView();
         webView.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_YES);
@@ -56,6 +59,28 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public float getFontScale() {
             return getResources().getConfiguration().fontScale;
+        }
+
+        /** Iconos de la barra de estado y de navegación oscuros en modo claro y claros en modo oscuro. */
+        @JavascriptInterface
+        public void setLightSystemBars(boolean light) {
+            setSystemBars(light, null);
+        }
+
+        /** Además pinta detrás de las barras con el fondo de la app (#RRGGBB), para que no queden grises. */
+        @JavascriptInterface
+        public void setSystemBars(boolean light, String background) {
+            runOnUiThread(() -> {
+                if (background != null && background.matches("#[0-9A-Fa-f]{6}")) {
+                    int color = android.graphics.Color.parseColor(background);
+                    getWindow().getDecorView().setBackgroundColor(color);
+                    getBridge().getWebView().setBackgroundColor(color);
+                    if (Build.VERSION.SDK_INT < 35) { getWindow().setStatusBarColor(color); getWindow().setNavigationBarColor(color); }
+                }
+                WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+                bars.setAppearanceLightStatusBars(light);
+                bars.setAppearanceLightNavigationBars(light);
+            });
         }
     }
 }

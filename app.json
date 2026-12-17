@@ -1,48 +1,20 @@
 {
   "expo": {
-    "name": "pizzeria-front",
-    "slug": "pizzeria-front",
-    "version": "1.0.0",
-    "orientation": "portrait",
+    "name": "Pizzería POS",
+    "slug": "pizzeria-v2",
+    "version": "2.0.0",
+    "orientation": "default",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
-    "ios": {
-      "supportsTablet": true
-    },
-    "android": {
-      "package": "com.nata13dot.pizzeriapos",
-      "versionCode": 1,
-      "adaptiveIcon": {
-        "backgroundColor": "#050505",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png"
-      },
-      "predictiveBackGestureEnabled": false
-    },
+    "userInterfaceStyle": "automatic",
+    "backgroundColor": "#050505",
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/favicon.png",
+      "name": "Pizzería POS",
+      "shortName": "Pizzería",
+      "themeColor": "#050505",
+      "backgroundColor": "#050505",
+      "lang": "es"
     },
-    "plugins": [
-      "expo-status-bar",
-      "expo-secure-store",
-      [
-        "expo-notifications",
-        {
-          "color": "#CF4B32",
-          "defaultChannel": "orders_arrival_tone_v2",
-          "sounds": [
-            "./assets/notification_arrival.wav"
-          ]
-        }
-      ],
-      [
-        "expo-image-picker",
-        {
-          "photosPermission": "Permite que Pizzería seleccione el logo del negocio.",
-          "cameraPermission": false,
-          "microphonePermission": false
-        }
-      ]
-    ]
+    "plugins": ["expo-status-bar"]
   }
 }
