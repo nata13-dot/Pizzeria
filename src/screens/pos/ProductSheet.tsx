@@ -3,6 +3,7 @@ import { Image, type LayoutChangeEvent, Pressable, StyleSheet, useWindowDimensio
 import type { PosCombo, PosFlavor, PosProduct, PosSize } from "../../api/types";
 import { money, toCents } from "../../lib/money";
 import { comboPartProblem, emptyParts, flavorProblem, flavorSurcharge, includedFlavors, isHalfAndHalf, lineKey, lineTotal, productUnitPrice, type ComboLine, type ComboPart, type ExtraPick, type Index, type Pick, type ProductLine } from "../../pos/cart";
+import { fillSameParts } from "../../pos/menu";
 import { Button, c, Field, grid, Icon, Line, Notice, Rail, radius, Row, Sheet, space, Stack, T, useCompact } from "../../ui";
 import { kbd } from "../../ui/theme";
 
@@ -176,10 +177,10 @@ function ExtrasPicker({ size, value, onChange, step, bleed }: { size: PosSize; v
   );
 }
 
-type ProductProps = { product: PosProduct | null; editing?: ProductLine | null; index: Index; onClose: () => void; onSave: (line: ProductLine) => void };
+type ProductProps = { product: PosProduct | null; /** Sabor ya elegido al abrir (viene de la búsqueda). */ preset?: Pick[]; editing?: ProductLine | null; index: Index; onClose: () => void; onSave: (line: ProductLine) => void };
 
 /** Armar un producto: tamaño → especialidad → extras → cantidad, con la foto y el total siempre a la vista. */
-export function ProductSheet({ product, editing, index, onClose, onSave }: ProductProps) {
+export function ProductSheet({ product, preset, editing, index, onClose, onSave }: ProductProps) {
   const layout = useSheetLayout();
   const [sizeId, setSizeId] = useState<number | null>(null);
   const [flavors, setFlavors] = useState<Pick[]>([]);
@@ -191,9 +192,9 @@ export function ProductSheet({ product, editing, index, onClose, onSave }: Produ
   useEffect(() => {
     if (!product) return;
     setSizeId(editing?.sizeId ?? (product.sizes.length === 1 ? product.sizes[0].id : null));
-    setFlavors(editing?.flavors ?? (product.flavors.length === 1 ? [{ id: product.flavors[0].id, name: product.flavors[0].name }] : []));
+    setFlavors(editing?.flavors ?? (product.flavors.length === 1 ? [{ id: product.flavors[0].id, name: product.flavors[0].name }] : preset ?? []));
     setExtras(editing?.extras ?? []); setQuantity(editing?.quantity ?? 1); setNotes(editing?.notes ?? ""); setShowError(false);
-  }, [product, editing]);
+  }, [product, preset, editing]);
 
   if (!product) return null;
   const size = product.sizes.find((s) => s.id === sizeId) ?? null;
@@ -248,7 +249,7 @@ export function ProductSheet({ product, editing, index, onClose, onSave }: Produ
         {showError && problem ? <Notice tone="warning" title="Falta elegir">{problem}</Notice> : null}
         <Row gap={space.md}>
           <Stepper value={quantity} onChange={setQuantity} label={product.name} />
-          <Button size="lg" style={{ flex: 1 }} label={size ? `${editing ? "Guardar" : "Agregar"} · ${money(unit * quantity)}` : "Elige el tamaño"} onPress={save} />
+          <Button size="lg" style={{ flex: 1 }} label={!size ? "Elige el tamaño" : flavors.length < size.min_flavors ? (size.min_flavors - flavors.length === 1 ? "Elige el sabor" : `Elige ${size.min_flavors - flavors.length} sabores`) : `${editing ? "Guardar" : "Agregar"} · ${money(unit * quantity)}`} onPress={save} />
         </Row>
       </Stack>}>
       {layout.twoCol ? (
@@ -302,6 +303,8 @@ export function ComboSheet({ combo, editing, index, onClose, onSave }: ComboProp
               {done && entry.size.max_flavors > 0 ? <Icon name="checkmark-circle" size={22} color={c.success} /> : null}
             </Row>
             {entry.size.max_flavors > 0 ? <FlavorPicker size={entry.size} flavors={entry.product.flavors} value={part.flavors} onChange={(f) => update(i, { flavors: f })} allowed={item.flavor_ids} halfPrice={index.halfPrice} width={partWidth} bleed={space.md} /> : null}
+            {part.flavors.length > 0 && !problems[i] && parts.some((p, j) => j !== i && p.comboItemId === part.comboItemId && p.flavors.length === 0)
+              ? <Button size="sm" variant="secondary" label={`Poner ${part.flavors.map((f) => f.name).join(" / ")} en las que faltan`} onPress={() => setParts((cur) => fillSameParts(cur, i))} /> : null}
             {item.allows_extras ? <ExtrasPicker size={entry.size} value={part.extras} onChange={(e) => update(i, { extras: e })} bleed={space.md} /> : null}
             {showError && problems[i] ? <T v="caption" color={c.danger}>{problems[i]}</T> : null}
           </View>

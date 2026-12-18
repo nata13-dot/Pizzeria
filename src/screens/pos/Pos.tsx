@@ -2,15 +2,15 @@ import { useMemo, useState } from "react";
 import { Image, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from "react-native";
 import type { PosCatalog, PosCombo, PosProduct } from "../../api/types";
 import { money, toCents } from "../../lib/money";
-import { cartProblems, describeLine, indexCatalog, lineKey, lineTotal, totals, type CartLine, type ComboLine, type Index, type ProductLine } from "../../pos/cart";
+import { cartProblems, describeLine, indexCatalog, lineKey, lineTotal, totals, type CartLine, type ComboLine, type Index, type Pick, type ProductLine } from "../../pos/cart";
 import { cachedCatalog, fetchCatalog } from "../../pos/catalogCache";
+import { comboHint, countInCart, menuSections, normalize, productHint, type MenuFilter, type MenuHit } from "../../pos/menu";
 import { resetDraft, updateDraft, useCart } from "../../pos/store";
-import { Badge, Button, c, Empty, ErrorState, Field, grid as gridFor, Icon, Loading, Notice, radius, Row, Sheet, space, Stack, T, useFeedback, useResource } from "../../ui";
+import { Button, c, Empty, ErrorState, Field, grid as gridFor, Icon, Loading, Notice, radius, Rail, Row, Sheet, space, Stack, T, useCompact, useFeedback, useResource } from "../../ui";
 import { brandGradient, kbd, useFill, webOnly } from "../../ui/theme";
 import { Stepper, ComboSheet, ProductSheet } from "./ProductSheet";
 import { DeliveryStep, DoneStep, PaymentStep } from "./Checkout";
 
-const normalize = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 const fromPrice = (p: PosProduct) => Math.min(...p.sizes.map((s) => toCents(s.price)));
 
 export function PosScreen() {
@@ -66,21 +66,21 @@ function OrderStep({ catalog, index }: { catalog: PosCatalog; index: Index }) {
   const lines = useCart((s) => s.lines);
   const uncertain = useCart((s) => s.uncertain);
   const { toast, confirm } = useFeedback();
-  const [category, setCategory] = useState<number | "combos" | null>(null);
+  const [category, setCategory] = useState<MenuFilter>("all");
   const [search, setSearch] = useState("");
   const [gridWidth, setGridWidth] = useState(0);
   const [product, setProduct] = useState<PosProduct | null>(null);
+  /** Sabor encontrado al buscar: la ventana se abre con él ya elegido. */
+  const [preset, setPreset] = useState<Pick[]>([]);
   const [combo, setCombo] = useState<PosCombo | null>(null);
   const [editing, setEditing] = useState<CartLine | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
 
   const combos = catalog.combos;
-  const activeCategory = category ?? (catalog.categories[0]?.id ?? (combos.length ? "combos" : null));
-  const q = normalize(search.trim());
-  const products = q
-    ? catalog.categories.flatMap((cat) => cat.products).filter((p) => normalize(`${p.name} ${p.flavors.map((f) => f.name).join(" ")}`).includes(q))
-    : activeCategory === "combos" ? [] : catalog.categories.find((cat) => cat.id === activeCategory)?.products ?? [];
-  const shownCombos = q ? combos.filter((cb) => normalize(cb.name).includes(q)) : activeCategory === "combos" ? combos : [];
+  const compact = useCompact();
+  const q = normalize(search);
+  const sections = menuSections(catalog, category, search);
+  const inCart = countInCart(lines);
 
   const blocked = () => {
     if (!uncertain) return false;
@@ -91,9 +91,9 @@ function OrderStep({ catalog, index }: { catalog: PosCatalog; index: Index }) {
     if (blocked()) return;
     updateDraft((s) => ({ lines: s.lines.some((l) => l.key === line.key) ? s.lines.map((l) => (l.key === line.key ? line : l)) : [...s.lines, line] }));
     toast("success", editing ? "Producto actualizado" : "Agregado al pedido", line.kind === "product" ? `${line.quantity} × ${line.productName} ${line.sizeName}` : line.name);
-    setProduct(null); setCombo(null); setEditing(null);
+    setProduct(null); setCombo(null); setEditing(null); setSearch("");
   };
-  const tapProduct = (p: PosProduct) => {
+  const tapProduct = ({ product: p, flavors }: MenuHit) => {
     if (blocked()) return;
     const only = p.sizes.length === 1 ? p.sizes[0] : null;
     // Producto simple (ej. refresco): se agrega directo, sin preguntas.
@@ -103,7 +103,7 @@ function OrderStep({ catalog, index }: { catalog: PosCatalog; index: Index }) {
       addLine({ key: lineKey(), kind: "product", productId: p.id, productName: p.name, sizeId: only.id, sizeName: only.name, quantity: 1, flavors: [], extras: [], notes: "" });
       return;
     }
-    setEditing(null); setProduct(p);
+    setEditing(null); setPreset(flavors.length === 1 ? flavors : []); setProduct(p);
   };
   const edit = (line: CartLine) => {
     if (blocked()) return;
@@ -112,36 +112,60 @@ function OrderStep({ catalog, index }: { catalog: PosCatalog; index: Index }) {
     if (line.kind === "product") setProduct(catalog.categories.flatMap((x) => x.products).find((p) => p.id === line.productId) ?? null);
     else setCombo(combos.find((cb) => cb.id === line.comboId) ?? null);
   };
+  const repeat = (line: CartLine) => {
+    if (blocked()) return;
+    updateDraft((s) => ({ lines: s.lines.flatMap((l) => (l.key === line.key ? [l, { ...l, key: lineKey() }] : [l])) }));
+  };
   const discard = async () => {
     const r = await confirm({ title: "Descartar el pedido", body: `Se quitarán ${lines.length} productos del pedido en curso.`, confirmLabel: "Descartar pedido", cancelLabel: "Conservar" });
     if (r.ok) { resetDraft(); setCartOpen(false); }
   };
 
   const tileWidth = gridWidth > 0 ? gridFor(gridWidth, 160, space.sm, 6).item : 160;
+  // "Todo" y la búsqueda usan tarjetas bajas para que el menú completo quepa con poco desplazamiento.
+  const dense = category === "all" || !!q;
+  const rowWidth = gridFor(gridWidth || 540, 260, space.sm, 4).item;
+  const tilesOf = (section: (typeof sections)[number], layout: { width: number; row?: boolean }) => [
+    ...section.hits.map((hit) => {
+      const p = hit.product;
+      return <Tile key={p.id} {...layout} title={p.name} price={p.sizes.length > 1 ? `Desde ${money(fromPrice(p))}` : money(p.sizes[0].price)} image={p.image_url} count={inCart.products.get(p.id)}
+        hint={hit.flavors.length ? `Con ${hit.flavors.map((f) => f.name).join(", ")}` : productHint(p)} onPress={() => tapProduct(hit)} />;
+    }),
+    ...section.combos.map((cb) => (
+      <Tile key={`c${cb.id}`} {...layout} title={cb.name} price={cb.available_today ? money(cb.price) : "No disponible hoy"} hint={comboHint(cb)} image={cb.image_url} count={inCart.combos.get(cb.id)} disabled={!cb.available_today}
+        onPress={() => { if (!blocked()) { setEditing(null); setCombo(cb); } }} />
+    )),
+  ];
   const grid = (
     <ScrollView style={styles.fill} contentContainerStyle={styles.gridContent} keyboardShouldPersistTaps="handled">
       <Field label="Buscar producto o sabor" search value={search} onChangeText={setSearch} placeholder="Buscar producto o sabor" returnKeyType="search" />
       {!q ? (
         <ScrollView horizontal style={{ flexGrow: 0, flexShrink: 0 }} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabs}>
-          {catalog.categories.map((cat) => <Tab key={cat.id} label={cat.name} active={activeCategory === cat.id} onPress={() => setCategory(cat.id)} />)}
-          {combos.length ? <Tab label="Paquetes" active={activeCategory === "combos"} onPress={() => setCategory("combos")} /> : null}
+          <Tab label="Todo" active={category === "all"} onPress={() => setCategory("all")} />
+          {catalog.categories.filter((cat) => cat.products.length > 0).map((cat) => <Tab key={cat.id} label={cat.name} active={category === cat.id} onPress={() => setCategory(cat.id)} />)}
+          {combos.length ? <Tab label="Paquetes" active={category === "combos"} onPress={() => setCategory("combos")} /> : null}
         </ScrollView>
       ) : null}
       {catalog.categories.length === 0 && combos.length === 0 ? <Empty title="El menú está vacío">Un administrador debe agregar productos en "Menú y precios".</Empty> : null}
-      {q && products.length === 0 && shownCombos.length === 0 ? <Empty title={`No hay productos con "${search}"`}>Revisa cómo lo escribiste o busca por otra palabra.</Empty> : null}
-      <View style={styles.grid} onLayout={(e) => setGridWidth(e.nativeEvent.layout.width)}>
-        {products.map((p) => (
-          <Tile key={p.id} width={tileWidth} title={p.name} subtitle={p.sizes.length > 1 ? `Desde ${money(fromPrice(p))}` : money(p.sizes[0].price)} image={p.image_url} onPress={() => tapProduct(p)} />
-        ))}
-        {shownCombos.map((cb) => (
-          <Tile key={`c${cb.id}`} width={tileWidth} title={cb.name} subtitle={cb.available_today ? money(cb.price) : "No disponible hoy"} image={cb.image_url} disabled={!cb.available_today}
-            onPress={() => { if (!blocked()) { setEditing(null); setCombo(cb); } }} />
-        ))}
+      {q && sections.length === 0 ? <Empty title={`No hay productos con "${search}"`}>Revisa cómo lo escribiste o busca por otra palabra.</Empty> : null}
+      {/* Las secciones cortas (una pizza, un cono) comparten renglón; en el teléfono cada una se desliza a los lados. */}
+      <View style={styles.sections} onLayout={(e) => setGridWidth(e.nativeEvent.layout.width)}>
+        {sections.map((section) => {
+          const n = section.hits.length + section.combos.length;
+          const width = !dense ? tileWidth : !compact ? rowWidth : n === 1 ? gridWidth : Math.min(gridWidth - 40, 300);
+          const tiles = tilesOf(section, { width, row: dense });
+          return (
+            <View key={section.key} style={[styles.section, dense && !compact ? { maxWidth: "100%", width: n * width + (n - 1) * space.sm } : styles.sectionFull]}>
+              <T v="sub" accessibilityRole="header">{section.title}</T>
+              {dense ? <Rail bleed={space.md} rows={n > 6 ? 3 : 2}>{tiles}</Rail> : <View style={styles.grid}>{tiles}</View>}
+            </View>
+          );
+        })}
       </View>
     </ScrollView>
   );
 
-  const cart = <CartPanel index={index} onEdit={edit} onDiscard={discard} />;
+  const cart = <CartPanel index={index} onEdit={edit} onRepeat={repeat} onDiscard={discard} />;
 
   return (
     <View style={[styles.fill, wide && styles.row]}>
@@ -154,13 +178,13 @@ function OrderStep({ catalog, index }: { catalog: PosCatalog; index: Index }) {
         ) : null
       )}
       <Sheet visible={cartOpen && !wide} title="Pedido en curso" onClose={() => setCartOpen(false)}>{cart}</Sheet>
-      <ProductSheet product={product} editing={editing?.kind === "product" ? (editing as ProductLine) : null} index={index} onClose={() => { setProduct(null); setEditing(null); }} onSave={addLine} />
+      <ProductSheet product={product} preset={preset} editing={editing?.kind === "product" ? (editing as ProductLine) : null} index={index} onClose={() => { setProduct(null); setEditing(null); }} onSave={addLine} />
       <ComboSheet combo={combo} editing={editing?.kind === "combo" ? (editing as ComboLine) : null} index={index} onClose={() => { setCombo(null); setEditing(null); }} onSave={addLine} />
     </View>
   );
 }
 
-export function CartPanel({ index, onEdit, onDiscard, readOnly }: { index: Index; onEdit?: (l: CartLine) => void; onDiscard?: () => void; readOnly?: boolean }) {
+export function CartPanel({ index, onEdit, onRepeat, onDiscard, readOnly }: { index: Index; onEdit?: (l: CartLine) => void; onRepeat?: (l: CartLine) => void; onDiscard?: () => void; readOnly?: boolean }) {
   const lines = useCart((s) => s.lines);
   const problems = cartProblems(lines, index);
   const t = totals(lines, index);
@@ -180,8 +204,9 @@ export function CartPanel({ index, onEdit, onDiscard, readOnly }: { index: Index
             {describeLine(line) ? <T v="caption">{describeLine(line)}</T> : null}
             {!readOnly ? (
               <Row wrap gap={space.sm}>
-                {line.kind === "product" ? <Stepper value={line.quantity} onChange={(n) => setQty(line.key, n)} label={line.productName} /> : <Badge label="Paquete" tone="info" />}
+                {line.kind === "product" ? <Stepper value={line.quantity} onChange={(n) => setQty(line.key, n)} label={line.productName} /> : null}
                 <View style={styles.fill} />
+                {onRepeat && line.kind === "combo" ? <Button size="sm" variant="ghost" label="Otro igual" accessibilityLabel={`Agregar otro ${line.name} igual`} onPress={() => onRepeat(line)} /> : null}
                 {onEdit ? <Button size="sm" variant="ghost" label="Cambiar" accessibilityLabel={`Cambiar ${line.kind === "product" ? line.productName : line.name}`} onPress={() => onEdit(line)} /> : null}
                 <Button size="sm" variant="ghost" label="Quitar" accessibilityLabel={`Quitar ${line.kind === "product" ? line.productName : line.name}`} onPress={() => removeLine(line.key)} />
               </Row>
@@ -209,18 +234,25 @@ function Tab({ label, active, onPress }: { label: string; active: boolean; onPre
   );
 }
 
-function Tile({ title, subtitle, image, onPress, disabled, width }: { title: string; subtitle: string; image: string | null; onPress: () => void; disabled?: boolean; width: number }) {
+type TileProps = { title: string; price: string; hint?: string; image: string | null; count?: number; onPress: () => void; disabled?: boolean; width: number; /** Tarjeta baja, con la foto a la izquierda. */ row?: boolean };
+
+function Tile({ title, price, hint, image, count, onPress, disabled, width, row }: TileProps) {
+  const photo = [styles.image, row && styles.imageRow];
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={`${title}, ${subtitle}`} disabled={disabled} onPress={onPress}
-      style={({ pressed, hovered, focused }: { pressed: boolean; hovered?: boolean; focused?: boolean }) => [styles.tile, { width }, (pressed || hovered) && styles.tileHover, pressed && styles.tilePressed, focused && kbd() && { borderColor: c.focus }, disabled && { opacity: 0.4 }]}>
-      {image ? <Image source={{ uri: image }} style={styles.image} resizeMode="cover" /> : <View style={[styles.image, styles.noImage]}><T v="title" color={c.primaryInk}>{title.slice(0, 1).toUpperCase()}</T></View>}
-      <View style={styles.tileText}>
-        <View style={styles.fill}>
+    <Pressable accessibilityRole="button" accessibilityLabel={[title, price, hint, count ? `${count} en el pedido` : ""].filter(Boolean).join(", ")} disabled={disabled} onPress={onPress}
+      style={({ pressed, hovered, focused }: { pressed: boolean; hovered?: boolean; focused?: boolean }) => [styles.tile, { width }, row && styles.tileRow, count ? styles.tileInCart : null, (pressed || hovered) && styles.tileHover, pressed && styles.tilePressed, focused && kbd() && { borderColor: c.focus }, disabled && { opacity: 0.4 }]}>
+      {image ? <Image source={{ uri: image }} style={photo} resizeMode="cover" /> : <View style={[photo, styles.noImage]}><T v="title" color={c.primaryInk}>{title.slice(0, 1).toUpperCase()}</T></View>}
+      <View style={[styles.tileText, row && styles.tileTextRow]}>
+        <View style={styles.tileInfo}>
           <T v="strong" numberOfLines={2}>{title}</T>
-          <T v="label" color={disabled ? c.textMuted : c.accentInk} tabular>{subtitle}</T>
+          {hint ? <T v="caption" numberOfLines={row ? 2 : 3}>{hint}</T> : null}
         </View>
-        {disabled ? null : <View style={styles.add}><Icon name="add" size={20} color={c.onPrimary} /></View>}
+        <Row gap={space.sm}>
+          <T v="label" color={disabled ? c.textMuted : c.accentInk} tabular style={styles.fill}>{price}</T>
+          {disabled ? null : <View style={styles.add}><Icon name="add" size={20} color={c.onPrimary} /></View>}
+        </Row>
       </View>
+      {count ? <View style={styles.count}><T v="label" color={c.onPrimary} tabular>{count}</T></View> : null}
     </Pressable>
   );
 }
@@ -239,12 +271,21 @@ const styles = StyleSheet.create({
   tab: { minHeight: 42, justifyContent: "center", paddingHorizontal: space.lg, borderRadius: radius.pill, borderWidth: 2, borderColor: "transparent", backgroundColor: c.surface },
   tabActive: { backgroundColor: c.primary },
   grid: { flexDirection: "row", flexWrap: "wrap", gap: space.sm },
+  sections: { flexDirection: "row", flexWrap: "wrap", columnGap: space.sm, rowGap: space.lg },
+  section: { gap: space.sm },
+  sectionFull: { width: "100%" },
   tile: { borderRadius: radius.lg, borderWidth: 2, borderColor: "transparent", backgroundColor: c.surface, overflow: "hidden" },
   tileHover: { backgroundColor: c.raised },
   tilePressed: { transform: [{ scale: 0.97 }] },
-  tileText: { flexDirection: "row", alignItems: "flex-end", gap: space.sm, padding: space.md, paddingTop: space.sm, minHeight: 78 },
+  tileRow: { flexDirection: "row" },
+  tileInCart: { borderColor: c.primary },
+  tileText: { flex: 1, gap: space.sm, padding: space.md, paddingTop: space.sm, justifyContent: "space-between" },
+  tileTextRow: { gap: 2, paddingVertical: space.sm },
+  tileInfo: { gap: 2 },
+  count: { position: "absolute", top: 6, right: 6, minWidth: 28, height: 28, paddingHorizontal: 6, borderRadius: 14, backgroundColor: c.primary, alignItems: "center", justifyContent: "center", borderWidth: 2, borderColor: "#fff" },
   add: { width: 30, height: 30, borderRadius: 15, backgroundColor: c.primary, alignItems: "center", justifyContent: "center", ...webOnly({ backgroundImage: brandGradient } as object) },
   image: { width: "100%", aspectRatio: 4 / 3, backgroundColor: c.raised },
+  imageRow: { width: 84, height: "auto", minHeight: 96, aspectRatio: undefined, alignSelf: "stretch" },
   noImage: { alignItems: "center", justifyContent: "center", backgroundColor: c.primarySoft },
   side: { width: 380, borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: c.separator, padding: space.md, backgroundColor: c.bg },
   bottomBar: { position: "absolute", left: 0, right: 0, bottom: 0, padding: space.md, backgroundColor: c.chrome, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.separator, ...webOnly({ backdropFilter: "saturate(180%) blur(20px)" } as object) },

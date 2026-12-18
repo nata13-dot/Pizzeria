@@ -124,7 +124,16 @@ export function toOrderItems(lines: CartLine[]) {
 }
 
 export function describeLine(line: CartLine): string {
-  if (line.kind === "combo") return line.parts.map((p) => `${p.name}${p.flavors.length ? `: ${p.flavors.map((f) => f.name).join(" / ")}` : ""}`).join(" · ");
+  if (line.kind === "combo") {
+    // Las piezas iguales se juntan: "4 × Cono: Jamón" en vez de repetirlo cuatro veces.
+    const pieces = new Map<string, number>();
+    for (const p of line.parts) {
+      const detail = [p.flavors.map((f) => f.name).join(" / "), ...p.extras.map((e) => (e.kind === "add" ? `+ ${e.name}` : e.name)), p.notes.trim()].filter(Boolean).join(", ");
+      const text = detail ? `${p.name}: ${detail}` : p.name;
+      pieces.set(text, (pieces.get(text) ?? 0) + 1);
+    }
+    return [...pieces].map(([text, n]) => (n > 1 ? `${n} × ${text}` : text)).join(" · ");
+  }
   const flavors = line.flavors.length === 2 ? `Mitad ${line.flavors[0].name} / mitad ${line.flavors[1].name}` : line.flavors.map((f) => f.name).join(", ");
   const extras = line.extras.map((e) => (e.kind === "add" ? `+ ${e.name}` : e.name)).join(", ");
   return [flavors, extras, line.notes.trim()].filter(Boolean).join(" · ");
