@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { PosCatalog } from "../api/types.ts";
-import { cartProblems, emptyParts, indexCatalog, lineTotal, toOrderItems, totals, type CartLine } from "./cart.ts";
+import { cartProblems, emptyParts, groupPieces, indexCatalog, isCustomizable, lineTotal, toOrderItems, totals, type CartLine } from "./cart.ts";
 
 const catalog: PosCatalog = {
   categories: [{ id: 1, name: "Pizzas", products: [{ id: 1, name: "Pizza", description: null, image_url: null,
@@ -92,4 +92,19 @@ test("detecta sabores faltantes y productos que ya no existen", () => {
 test("totales: descuento, puntos y envío sin bajar de cero", () => {
   assert.deepEqual(totals([pizza([1])], index, { discount: 2000, points: 500, deliveryFee: 3000 }), { subtotal: 18900, discount: 2000, points: 500, deliveryFee: 3000, total: 19400 });
   assert.equal(totals([pizza([1])], index, { discount: 50000, deliveryFee: 3000 }).total, 3000);
+});
+
+test("piezas distintas: se juntan las iguales y cada una cobra lo suyo", () => {
+  const f = (...ids: number[]) => ids.map((id) => ({ id, name: `F${id}` }));
+  const groups = groupPieces([{ flavors: f(1, 2), extras: [], notes: "" }, { flavors: f(3), extras: [], notes: "" }, { flavors: f(2, 1), extras: [], notes: " " }, { flavors: f(3), extras: [], notes: "sin cebolla" }]);
+  assert.deepEqual(groups.map((g) => [g.flavors.map((x) => x.id), g.quantity, g.notes.trim()]), [[[1, 2], 2, ""], [[3], 1, ""], [[3], 1, "sin cebolla"]]);
+  const lines = groups.map((g, i) => ({ ...pizza([]), ...g, key: String(i) }) as CartLine);
+  assert.equal(totals(lines, index).subtotal, 20900 * 2 + 18900 * 2);
+  assert.deepEqual(toOrderItems(lines).map((x) => [x.flavors, x.quantity]), [[[1, 2], 2], [[3], 1], [[3], 1]]);
+});
+
+test("solo se pregunta si va diferente cuando hay algo que elegir", () => {
+  const { product, size } = index.sizes.get(10)!;
+  assert.equal(isCustomizable(product, size), true);
+  assert.equal(isCustomizable({ ...product, flavors: [] }, { ...size, max_flavors: 0, extras: [] }), false);
 });

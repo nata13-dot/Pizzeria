@@ -111,6 +111,24 @@ export function cartProblems(lines: CartLine[], index: Index): string[] {
   return problems;
 }
 
+/** Lo que se puede elegir distinto en cada unidad de un mismo producto. */
+export type Piece = { flavors: Pick[]; extras: ExtraPick[]; notes: string };
+
+/** ¿Tiene algo que elegir, además de la cantidad? Si no (ej. un refresco), otra unidad siempre es igual. */
+export const isCustomizable = (product: PosProduct, size: PosSize) => (size.max_flavors > 0 && product.flavors.length > 1) || size.extras.length > 0;
+
+/** Junta las piezas iguales (aunque se eligieran en otro orden) para que el pedido y la comanda no repitan renglones. */
+export function groupPieces(pieces: Piece[]): (Piece & { quantity: number })[] {
+  const ids = (list: Pick[]) => list.map((x) => x.id).sort((a, b) => a - b).join(",");
+  const groups = new Map<string, Piece & { quantity: number }>();
+  for (const piece of pieces) {
+    const key = JSON.stringify([ids(piece.flavors), ids(piece.extras), piece.notes.trim()]);
+    const same = groups.get(key);
+    if (same) same.quantity += 1; else groups.set(key, { ...piece, quantity: 1 });
+  }
+  return [...groups.values()];
+}
+
 /** Piezas vacías de un paquete, una por cada unidad de cada combo_item. */
 export function emptyParts(combo: PosCombo): ComboPart[] {
   return combo.items.flatMap((item: PosComboItem) => Array.from({ length: item.quantity }, () => ({ comboItemId: item.id, sizeId: item.size_id, name: item.name, flavors: [], extras: [], notes: "" })));

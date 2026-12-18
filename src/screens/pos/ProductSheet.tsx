@@ -2,9 +2,9 @@ import { useEffect, useState } from "react";
 import { Image, type LayoutChangeEvent, Pressable, StyleSheet, useWindowDimensions, View } from "react-native";
 import type { PosCombo, PosFlavor, PosProduct, PosSize } from "../../api/types";
 import { money, toCents } from "../../lib/money";
-import { comboPartProblem, emptyParts, flavorProblem, flavorSurcharge, includedFlavors, isHalfAndHalf, lineKey, lineTotal, productUnitPrice, type ComboLine, type ComboPart, type ExtraPick, type Index, type Pick, type ProductLine } from "../../pos/cart";
+import { comboPartProblem, emptyParts, flavorProblem, flavorSurcharge, groupPieces, includedFlavors, isCustomizable, isHalfAndHalf, lineKey, lineTotal, productUnitPrice, type ComboLine, type ComboPart, type ExtraPick, type Index, type Pick, type Piece, type ProductLine } from "../../pos/cart";
 import { fillSameParts } from "../../pos/menu";
-import { Button, c, Field, grid, Icon, Line, Notice, Rail, radius, Row, Sheet, space, Stack, T, useCompact } from "../../ui";
+import { Button, c, Choice, Field, grid, Icon, Line, Notice, Rail, radius, Row, Sheet, space, Stack, T, useCompact } from "../../ui";
 import { kbd } from "../../ui/theme";
 
 type PressState = { pressed: boolean; focused?: boolean };
@@ -24,12 +24,12 @@ function useSheetLayout() {
   return { twoCol, side, options: twoCol ? inner - side - space.xl : inner };
 }
 
-function Chip({ label, hint, selected, onPress, disabled }: { label: string; hint?: string; selected: boolean; onPress: () => void; disabled?: boolean }) {
+function Chip({ label, hint, selected, check = selected, onPress, disabled }: { label: string; hint?: string; /** Palomita; por defecto, cuando está elegido. */ check?: boolean; selected: boolean; onPress: () => void; disabled?: boolean }) {
   return (
     <Pressable accessibilityRole="checkbox" accessibilityLabel={hint ? `${label}, ${hint}` : label} accessibilityState={{ checked: selected, disabled }} disabled={disabled} onPress={onPress}
       style={({ pressed, focused }: PressState) => [styles.chip, selected && styles.chipOn, pressed && { opacity: 0.8 }, focused && kbd() && { borderColor: c.focus }, disabled && { opacity: 0.35 }]}>
       <Row gap={6}>
-        {selected ? <Icon name="checkmark-circle" size={18} color={c.onPrimary} /> : null}
+        {check ? <Icon name="checkmark-circle" size={18} color={selected ? c.onPrimary : c.success} /> : null}
         <T v="strong" color={selected ? c.onPrimary : c.text}>{label}</T>
       </Row>
       {hint ? <T v="caption" color={selected ? "rgba(255,255,255,0.85)" : c.textMuted}>{hint}</T> : null}
@@ -37,14 +37,14 @@ function Chip({ label, hint, selected, onPress, disabled }: { label: string; hin
   );
 }
 
-function Stepper({ value, onChange, label }: { value: number; onChange: (n: number) => void; label: string }) {
+function Stepper({ value, onChange, label, max = 99 }: { value: number; onChange: (n: number) => void; label: string; max?: number }) {
   return (
     <View style={styles.stepper}>
       <Pressable accessibilityRole="button" accessibilityLabel={`Quitar uno de ${label}`} disabled={value <= 1} onPress={() => onChange(value - 1)}
         style={({ pressed }) => [styles.step, pressed && { backgroundColor: c.borderStrong }, value <= 1 && { opacity: 0.35 }]}><Icon name="remove" size={22} /></Pressable>
       <T v="sub" tabular accessibilityLabel={`Cantidad: ${value}`} style={{ minWidth: 36, textAlign: "center" }}>{value}</T>
-      <Pressable accessibilityRole="button" accessibilityLabel={`Agregar uno de ${label}`} disabled={value >= 99} onPress={() => onChange(value + 1)}
-        style={({ pressed }) => [styles.step, pressed && { backgroundColor: c.borderStrong }, value >= 99 && { opacity: 0.35 }]}><Icon name="add" size={22} /></Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel={`Agregar uno de ${label}`} disabled={value >= max} onPress={() => onChange(value + 1)}
+        style={({ pressed }) => [styles.step, pressed && { backgroundColor: c.borderStrong }, value >= max && { opacity: 0.35 }]}><Icon name="add" size={22} /></Pressable>
     </View>
   );
 }
@@ -82,7 +82,7 @@ function SizePicker({ sizes, value, onChange, width, step, bleed }: { sizes: Pos
           return (
             <Pressable key={s.id} accessibilityRole="radio" accessibilityLabel={`${s.name}, ${money(s.price)}`} accessibilityState={{ checked: selected }} onPress={() => onChange(s)}
               style={({ pressed, focused }: PressState) => [styles.sizeCard, { width: item }, selected && styles.chipOn, pressed && { opacity: 0.8 }, focused && kbd() && { borderColor: c.focus }]}>
-              <T v="strong" color={selected ? c.onPrimary : c.text} numberOfLines={2}>{s.name}</T>
+              <T v="strong" color={selected ? c.onPrimary : c.text} numberOfLines={3}>{s.name}</T>
               <T v="label" color={selected ? "rgba(255,255,255,0.9)" : c.textMuted} tabular>{money(s.price)}</T>
             </Pressable>
           );
@@ -97,8 +97,8 @@ function SizePicker({ sizes, value, onChange, width, step, bleed }: { sizes: Pos
  * Especialidades en tarjetas iguales. Con fotos se ven como menú ilustrado; sin fotos, como tarjetas de texto.
  * Se guarda solo {id, name} en el pedido.
  */
-function FlavorPicker({ size, flavors, value, onChange, allowed, halfPrice, width, step, bleed }: {
-  size: PosSize; flavors: PosFlavor[]; value: Pick[]; onChange: (v: Pick[]) => void; allowed?: number[] | null; halfPrice?: number; width: number; step?: string; bleed: number;
+function FlavorPicker({ size, flavors, value, onChange, allowed, halfPrice, width, step, piece, bleed }: {
+  size: PosSize; flavors: PosFlavor[]; value: Pick[]; onChange: (v: Pick[]) => void; allowed?: number[] | null; halfPrice?: number; width: number; step?: string; /** Cuál se está eligiendo cuando van diferentes, ej. "la 2 de 3". */ piece?: string; bleed: number;
 }) {
   const compact = useCompact();
   const max = size.max_flavors;
@@ -121,7 +121,7 @@ function FlavorPicker({ size, flavors, value, onChange, allowed, halfPrice, widt
   return (
     <Stack gap={space.sm}>
       <View>
-        <T v="label">{step ? `${step} ` : ""}{max === 1 ? "Especialidad" : "Especialidades"}</T>
+        <T v="label">{step ? `${step} ` : ""}{max === 1 ? "Especialidad" : "Especialidades"}{piece ? ` de ${piece}` : ""}</T>
         <T v="caption">{help}{extraNote}</T>
       </View>
       <View onLayout={box.onLayout}>
@@ -177,43 +177,77 @@ function ExtrasPicker({ size, value, onChange, step, bleed }: { size: PosSize; v
   );
 }
 
-type ProductProps = { product: PosProduct | null; /** Sabor ya elegido al abrir (viene de la búsqueda). */ preset?: Pick[]; editing?: ProductLine | null; index: Index; onClose: () => void; onSave: (line: ProductLine) => void };
+/** Con qué se abre la ventana al agregar: el sabor buscado, o el tamaño al pedir otra igual con distinto sabor. */
+export type ProductStart = { sizeId?: number; flavors?: Pick[] };
+type ProductProps = { product: PosProduct | null; start?: ProductStart | null; editing?: ProductLine | null; index: Index; onClose: () => void; /** Varias líneas cuando las piezas quedaron distintas. */ onSave: (lines: ProductLine[]) => void };
+
+/** Más piezas que estas se piden iguales o en otra tanda: elegirlas una por una dejaría de ser rápido. */
+const MAX_SEPARATE = 12;
 
 /** Armar un producto: tamaño → especialidad → extras → cantidad, con la foto y el total siempre a la vista. */
-export function ProductSheet({ product, preset, editing, index, onClose, onSave }: ProductProps) {
+export function ProductSheet({ product, start, editing, index, onClose, onSave }: ProductProps) {
   const layout = useSheetLayout();
   const [sizeId, setSizeId] = useState<number | null>(null);
-  const [flavors, setFlavors] = useState<Pick[]>([]);
-  const [extras, setExtras] = useState<ExtraPick[]>([]);
+  /** "Todas iguales" usa solo la primera pieza; "Cada una diferente", una por unidad. */
+  const [pieces, setPieces] = useState<Piece[]>([]);
+  const [separate, setSeparate] = useState(false);
+  const [active, setActive] = useState(0);
   const [quantity, setQuantity] = useState(1);
-  const [notes, setNotes] = useState("");
   const [showError, setShowError] = useState(false);
 
+  const onlyFlavor = product?.flavors.length === 1 ? [{ id: product.flavors[0].id, name: product.flavors[0].name }] : null;
   useEffect(() => {
     if (!product) return;
-    setSizeId(editing?.sizeId ?? (product.sizes.length === 1 ? product.sizes[0].id : null));
-    setFlavors(editing?.flavors ?? (product.flavors.length === 1 ? [{ id: product.flavors[0].id, name: product.flavors[0].name }] : preset ?? []));
-    setExtras(editing?.extras ?? []); setQuantity(editing?.quantity ?? 1); setNotes(editing?.notes ?? ""); setShowError(false);
-  }, [product, preset, editing]);
+    setSizeId(editing?.sizeId ?? start?.sizeId ?? (product.sizes.length === 1 ? product.sizes[0].id : null));
+    setPieces([{ flavors: editing?.flavors ?? onlyFlavor ?? start?.flavors ?? [], extras: editing?.extras ?? [], notes: editing?.notes ?? "" }]);
+    setSeparate(false); setActive(0); setQuantity(editing?.quantity ?? 1); setShowError(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [product, start, editing]);
 
-  if (!product) return null;
+  if (!product || !pieces.length) return null;
   const size = product.sizes.find((s) => s.id === sizeId) ?? null;
-  const unit = size ? productUnitPrice(size, flavors.length, extras, index.halfPrice) : 0;
-  const problem = !size ? "Elige el tamaño." : flavorProblem(size, flavors.length, `${product.name} ${size.name.toLowerCase()}`);
+  const canSeparate = !!size && isCustomizable(product, size) && quantity > 1 && quantity <= MAX_SEPARATE;
+  const apart = separate && canSeparate;
+  const current = apart ? Math.min(active, quantity - 1) : 0;
+  const { flavors, extras, notes } = pieces[current] ?? pieces[0];
+  const shown = apart ? pieces.slice(0, quantity) : [pieces[0]];
+  const patch = (change: Partial<Piece>) => setPieces((cur) => cur.map((p, i) => (i === current ? { ...p, ...change } : p)));
+  // Al cambiar una línea del pedido las demás empiezan iguales (casi siempre solo cambia una); al agregar, se eligen.
+  const grow = (list: Piece[], n: number) => [...list, ...Array.from({ length: Math.max(0, n - list.length) }, (): Piece => (editing ? { ...list[0] } : { flavors: onlyFlavor ?? [], extras: [], notes: "" }))];
+  const changeQuantity = (n: number) => {
+    setQuantity(n);
+    if (separate) { setPieces((cur) => grow(cur, Math.min(n, MAX_SEPARATE))); setActive((i) => Math.min(i, n - 1)); }
+  };
+  const changeSeparate = (on: boolean) => {
+    if (on) { setPieces((cur) => grow(cur, quantity)); setActive(quantity > 1 && !problemOf(pieces[0]) ? 1 : 0); }
+    setSeparate(on); setShowError(false);
+  };
+
+  const label = size ? `${product.name} ${size.name.toLowerCase()}` : product.name;
+  const problemOf = (p: Piece) => (!size ? "Elige el tamaño." : flavorProblem(size, p.flavors.length, label));
+  const pending = shown.findIndex((p) => problemOf(p));
+  const unitOf = (p: Piece) => (size ? productUnitPrice(size, p.flavors.length, p.extras, index.halfPrice) : 0);
+  const total = apart ? shown.reduce((sum, p) => sum + unitOf(p), 0) : unitOf(pieces[0]) * quantity;
   const hasFlavors = !!size && size.max_flavors > 0 && product.flavors.length > 0;
   const save = () => {
-    if (problem || !size) { setShowError(true); return; }
-    onSave({ key: editing?.key ?? lineKey(), kind: "product", productId: product.id, productName: product.name, sizeId: size.id, sizeName: size.name, quantity, flavors, extras, notes });
+    if (pending >= 0 || !size) {
+      // Con piezas distintas el botón lleva a la primera que falta.
+      if (apart && pending !== current) setActive(pending); else setShowError(true);
+      return;
+    }
+    const groups = apart ? groupPieces(shown) : [{ ...pieces[0], quantity }];
+    onSave(groups.map((g, i) => ({ key: (i === 0 && editing?.key) || lineKey(), kind: "product", productId: product.id, productName: product.name, sizeId: size.id, sizeName: size.name, ...g })));
   };
-  const pickSize = (s: PosSize) => { setSizeId(s.id); setExtras((cur) => cur.filter((e) => s.extras.some((x) => x.id === e.id))); setFlavors((cur) => cur.slice(0, Math.max(s.max_flavors, 0))); };
+  const pickSize = (s: PosSize) => { setSizeId(s.id); setPieces((cur) => cur.map((p) => ({ ...p, extras: p.extras.filter((e) => s.extras.some((x) => x.id === e.id)), flavors: p.flavors.slice(0, Math.max(s.max_flavors, 0)) }))); };
   const surcharge = size && flavors.length > 1 ? flavorSurcharge(size, flavors.length, index.halfPrice) : 0;
+  const names = (p: Piece) => p.flavors.map((f) => f.name).join(size && isHalfAndHalf(size, p.flavors.length) ? " / " : ", ");
   let n = 0;
   const step = () => `${++n}.`;
 
   const options = (
     <Stack gap={space.lg}>
       {product.sizes.length > 1 ? <SizePicker sizes={product.sizes} value={sizeId} onChange={pickSize} width={layout.options} step={step()} bleed={SHEET_PAD} /> : null}
-      {hasFlavors && size ? <FlavorPicker size={size} flavors={product.flavors} value={flavors} onChange={setFlavors} halfPrice={index.halfPrice} width={layout.options} step={step()} bleed={SHEET_PAD} /> : null}
+      {hasFlavors && size ? <FlavorPicker size={size} flavors={product.flavors} value={flavors} onChange={(v) => { patch({ flavors: v }); setShowError(false); }} halfPrice={index.halfPrice} width={layout.options} step={step()} piece={apart ? `la ${current + 1} de ${quantity}` : undefined} bleed={SHEET_PAD} /> : null}
       {size && isHalfAndHalf(size, flavors.length) ? (
         <Notice tone="info" title={flavors.length === 2 ? `Mitad ${flavors[0].name} / mitad ${flavors[1].name}` : `${flavors.length} sabores: ${flavors.map((f) => f.name).join(" / ")}`}>
           {index.halfPrice > 0 ? `Se suma ${money(index.halfPrice)} por mitad y mitad.` : undefined}
@@ -223,8 +257,8 @@ export function ProductSheet({ product, preset, editing, index, onClose, onSave 
           {`Se suma ${money(surcharge)} por ${flavors.length - includedFlavors(size) === 1 ? "1 sabor de más" : `${flavors.length - includedFlavors(size)} sabores de más`}.`}
         </Notice>
       ) : null}
-      {size ? <ExtrasPicker size={size} value={extras} onChange={setExtras} step={size.extras.length ? step() : undefined} bleed={SHEET_PAD} /> : null}
-      <Field label="Nota para cocina" placeholder="Ej. bien dorada" value={notes} onChangeText={setNotes} maxLength={255} />
+      {size ? <ExtrasPicker size={size} value={extras} onChange={(v) => patch({ extras: v })} step={size.extras.length ? step() : undefined} bleed={SHEET_PAD} /> : null}
+      <Field label={apart ? `Nota para cocina de la ${current + 1}` : "Nota para cocina"} placeholder="Ej. bien dorada" value={notes} onChangeText={(v) => patch({ notes: v })} maxLength={255} />
     </Stack>
   );
 
@@ -234,22 +268,38 @@ export function ProductSheet({ product, preset, editing, index, onClose, onSave 
       {product.description ? <T color={c.textMuted}>{product.description}</T> : null}
       <View style={styles.summary}>
         <T v="label">Tu selección</T>
-        <Line label={size ? `${product.name} ${size.name}` : "Tamaño sin elegir"} value={size ? money(size.price) : "—"} />
-        {flavors.length ? <T v="caption">{flavors.map((f) => f.name).join(isHalfAndHalf(size ?? product.sizes[0], flavors.length) ? " / " : ", ")}</T> : null}
-        {surcharge > 0 ? <Line label={size && isHalfAndHalf(size, flavors.length) ? "Mitad y mitad" : "Sabores de más"} value={`+${money(surcharge)}`} /> : null}
-        {extras.filter((e) => toCents(e.price) > 0).map((e) => <Line key={e.id} label={e.name} value={`+${money(e.price)}`} />)}
-        {quantity > 1 ? <Line label="Cantidad" value={`× ${quantity}`} /> : null}
+        {apart ? shown.map((p, i) => <Line key={i} label={`${i + 1}. ${names(p) || "Falta el sabor"}`} value={money(unitOf(p))} />) : (
+          <>
+            <Line label={size ? `${product.name} ${size.name}` : "Tamaño sin elegir"} value={size ? money(size.price) : "—"} />
+            {flavors.length ? <T v="caption">{names(pieces[0])}</T> : null}
+            {surcharge > 0 ? <Line label={size && isHalfAndHalf(size, flavors.length) ? "Mitad y mitad" : "Sabores de más"} value={`+${money(surcharge)}`} /> : null}
+            {extras.filter((e) => toCents(e.price) > 0).map((e) => <Line key={e.id} label={e.name} value={`+${money(e.price)}`} />)}
+            {quantity > 1 ? <Line label="Cantidad" value={`× ${quantity}`} /> : null}
+          </>
+        )}
       </View>
     </Stack>
   );
 
+  const missing = size ? size.min_flavors - flavors.length : 0;
+  const action = !size ? "Elige el tamaño"
+    : apart && pending >= 0 && pending !== current ? `Seguir con la ${pending + 1}`
+    : missing > 0 ? `${missing === 1 ? "Elige el sabor" : `Elige ${missing} sabores`}`
+    : `${editing ? "Guardar" : "Agregar"} · ${money(total)}`;
+
   return (
     <Sheet visible title={editing ? `Cambiar ${product.name}` : product.name} subtitle={!layout.twoCol && !product.image_url ? product.description ?? undefined : undefined} onClose={onClose} wide
       footer={<Stack gap={space.sm}>
-        {showError && problem ? <Notice tone="warning" title="Falta elegir">{problem}</Notice> : null}
+        {showError && pending >= 0 ? <Notice tone="warning" title="Falta elegir">{problemOf(shown[pending])}</Notice> : null}
+        {canSeparate ? <Choice options={[{ value: false, label: "Todas iguales" }, { value: true, label: "Cada una diferente" }]} value={separate} onChange={changeSeparate} /> : null}
+        {apart ? (
+          <Rail bleed={SHEET_PAD} accessibilityLabel="Piezas">
+            {shown.map((p, i) => <Chip key={i} label={`${i + 1}. ${names(p) || "Falta el sabor"}`} selected={i === current} check={!problemOf(p)} onPress={() => { setActive(i); setShowError(false); }} />)}
+          </Rail>
+        ) : null}
         <Row gap={space.md}>
-          <Stepper value={quantity} onChange={setQuantity} label={product.name} />
-          <Button size="lg" style={{ flex: 1 }} label={!size ? "Elige el tamaño" : flavors.length < size.min_flavors ? (size.min_flavors - flavors.length === 1 ? "Elige el sabor" : `Elige ${size.min_flavors - flavors.length} sabores`) : `${editing ? "Guardar" : "Agregar"} · ${money(unit * quantity)}`} onPress={save} />
+          <Stepper value={quantity} onChange={changeQuantity} max={apart ? MAX_SEPARATE : 99} label={product.name} />
+          <Button size="lg" style={{ flex: 1 }} label={action} onPress={save} />
         </Row>
       </Stack>}>
       {layout.twoCol ? (
@@ -259,8 +309,9 @@ export function ProductSheet({ product, preset, editing, index, onClose, onSave 
         </View>
       ) : (
         <Stack gap={space.lg}>
-          <Hero url={product.image_url} label={product.name} ratio={16 / 9} width={layout.options} />
-          {product.image_url && product.description ? <T color={c.textMuted}>{product.description}</T> : null}
+          {/* Al elegir pieza por pieza la foto cede su lugar para que los sabores queden a la vista. */}
+          {apart ? null : <Hero url={product.image_url} label={product.name} ratio={16 / 9} width={layout.options} />}
+          {!apart && product.image_url && product.description ? <T color={c.textMuted}>{product.description}</T> : null}
           {options}
         </Stack>
       )}

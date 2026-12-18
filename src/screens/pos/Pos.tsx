@@ -2,13 +2,13 @@ import { useMemo, useState } from "react";
 import { Image, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from "react-native";
 import type { PosCatalog, PosCombo, PosProduct } from "../../api/types";
 import { money, toCents } from "../../lib/money";
-import { cartProblems, describeLine, indexCatalog, lineKey, lineTotal, totals, type CartLine, type ComboLine, type Index, type Pick, type ProductLine } from "../../pos/cart";
+import { cartProblems, describeLine, indexCatalog, isCustomizable, lineKey, lineTotal, totals, type CartLine, type ComboLine, type Index, type ProductLine } from "../../pos/cart";
 import { cachedCatalog, fetchCatalog } from "../../pos/catalogCache";
 import { comboHint, countInCart, menuSections, normalize, productHint, type MenuFilter, type MenuHit } from "../../pos/menu";
 import { resetDraft, updateDraft, useCart } from "../../pos/store";
 import { Button, c, Empty, ErrorState, Field, grid as gridFor, Icon, Loading, Notice, radius, Rail, Row, Sheet, space, Stack, T, useCompact, useFeedback, useResource } from "../../ui";
 import { brandGradient, kbd, useFill, webOnly } from "../../ui/theme";
-import { Stepper, ComboSheet, ProductSheet } from "./ProductSheet";
+import { Stepper, ComboSheet, ProductSheet, type ProductStart } from "./ProductSheet";
 import { DeliveryStep, DoneStep, PaymentStep } from "./Checkout";
 
 const fromPrice = (p: PosProduct) => Math.min(...p.sizes.map((s) => toCents(s.price)));
@@ -70,8 +70,7 @@ function OrderStep({ catalog, index }: { catalog: PosCatalog; index: Index }) {
   const [search, setSearch] = useState("");
   const [gridWidth, setGridWidth] = useState(0);
   const [product, setProduct] = useState<PosProduct | null>(null);
-  /** Sabor encontrado al buscar: la ventana se abre con él ya elegido. */
-  const [preset, setPreset] = useState<Pick[]>([]);
+  const [start, setStart] = useState<ProductStart | null>(null);
   const [combo, setCombo] = useState<PosCombo | null>(null);
   const [editing, setEditing] = useState<CartLine | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
@@ -87,10 +86,12 @@ function OrderStep({ catalog, index }: { catalog: PosCatalog; index: Index }) {
     toast("warning", "Primero termina el cobro anterior", "No sabemos si el último pedido se registró. Ve a Cobro y toca Reintentar.");
     return true;
   };
-  const addLine = (line: CartLine) => {
+  /** Guarda lo armado. Al cambiar una línea, la primera ocupa su lugar y las demás (piezas distintas) quedan junto a ella. */
+  const addLines = (added: CartLine[]) => {
     if (blocked()) return;
-    updateDraft((s) => ({ lines: s.lines.some((l) => l.key === line.key) ? s.lines.map((l) => (l.key === line.key ? line : l)) : [...s.lines, line] }));
-    toast("success", editing ? "Producto actualizado" : "Agregado al pedido", line.kind === "product" ? `${line.quantity} × ${line.productName} ${line.sizeName}` : line.name);
+    const [line] = added;
+    updateDraft((s) => ({ lines: s.lines.some((l) => l.key === line.key) ? s.lines.flatMap((l) => (l.key === line.key ? added : [l])) : [...s.lines, ...added] }));
+    toast("success", editing ? "Producto actualizado" : "Agregado al pedido", line.kind === "product" ? `${added.reduce((n, l) => n + l.quantity, 0)} × ${line.productName} ${line.sizeName}` : line.name);
     setProduct(null); setCombo(null); setEditing(null); setSearch("");
   };
   const tapProduct = ({ product: p, flavors }: MenuHit) => {
@@ -99,16 +100,17 @@ function OrderStep({ catalog, index }: { catalog: PosCatalog; index: Index }) {
     // Producto simple (ej. refresco): se agrega directo, sin preguntas.
     if (only && only.max_flavors === 0 && only.extras.length === 0) {
       const same = lines.find((l): l is ProductLine => l.kind === "product" && l.sizeId === only.id && !l.flavors.length && !l.extras.length && !l.notes.trim());
-      if (same && same.quantity < 99) { addLine({ ...same, quantity: same.quantity + 1 }); return; }
-      addLine({ key: lineKey(), kind: "product", productId: p.id, productName: p.name, sizeId: only.id, sizeName: only.name, quantity: 1, flavors: [], extras: [], notes: "" });
+      if (same && same.quantity < 99) { addLines([{ ...same, quantity: same.quantity + 1 }]); return; }
+      addLines([{ key: lineKey(), kind: "product", productId: p.id, productName: p.name, sizeId: only.id, sizeName: only.name, quantity: 1, flavors: [], extras: [], notes: "" }]);
       return;
     }
-    setEditing(null); setPreset(flavors.length === 1 ? flavors : []); setProduct(p);
+    setEditing(null); setStart(flavors.length === 1 ? { flavors } : null); setProduct(p);
   };
-  const edit = (line: CartLine) => {
+  const open = (line: CartLine, change: boolean) => {
     if (blocked()) return;
     setCartOpen(false);
-    setEditing(line);
+    setEditing(change ? line : null);
+    setStart(!change && line.kind === "product" ? { sizeId: line.sizeId } : null);
     if (line.kind === "product") setProduct(catalog.categories.flatMap((x) => x.products).find((p) => p.id === line.productId) ?? null);
     else setCombo(combos.find((cb) => cb.id === line.comboId) ?? null);
   };
@@ -165,7 +167,7 @@ function OrderStep({ catalog, index }: { catalog: PosCatalog; index: Index }) {
     </ScrollView>
   );
 
-  const cart = <CartPanel index={index} onEdit={edit} onRepeat={repeat} onDiscard={discard} />;
+  const cart = <CartPanel index={index} onEdit={(l) => open(l, true)} onAnother={(l) => open(l, false)} onRepeat={repeat} onDiscard={discard} />;
 
   return (
     <View style={[styles.fill, wide && styles.row]}>
@@ -178,19 +180,29 @@ function OrderStep({ catalog, index }: { catalog: PosCatalog; index: Index }) {
         ) : null
       )}
       <Sheet visible={cartOpen && !wide} title="Pedido en curso" onClose={() => setCartOpen(false)}>{cart}</Sheet>
-      <ProductSheet product={product} preset={preset} editing={editing?.kind === "product" ? (editing as ProductLine) : null} index={index} onClose={() => { setProduct(null); setEditing(null); }} onSave={addLine} />
-      <ComboSheet combo={combo} editing={editing?.kind === "combo" ? (editing as ComboLine) : null} index={index} onClose={() => { setCombo(null); setEditing(null); }} onSave={addLine} />
+      <ProductSheet product={product} start={start} editing={editing?.kind === "product" ? (editing as ProductLine) : null} index={index} onClose={() => { setProduct(null); setEditing(null); }} onSave={addLines} />
+      <ComboSheet combo={combo} editing={editing?.kind === "combo" ? (editing as ComboLine) : null} index={index} onClose={() => { setCombo(null); setEditing(null); }} onSave={(line) => addLines([line])} />
     </View>
   );
 }
 
-export function CartPanel({ index, onEdit, onRepeat, onDiscard, readOnly }: { index: Index; onEdit?: (l: CartLine) => void; onRepeat?: (l: CartLine) => void; onDiscard?: () => void; readOnly?: boolean }) {
+export function CartPanel({ index, onEdit, onAnother, onRepeat, onDiscard, readOnly }: { index: Index; onEdit?: (l: CartLine) => void; /** Otro del mismo, pero eligiendo de nuevo. */ onAnother?: (l: CartLine) => void; onRepeat?: (l: CartLine) => void; onDiscard?: () => void; readOnly?: boolean }) {
   const lines = useCart((s) => s.lines);
   const problems = cartProblems(lines, index);
   const t = totals(lines, index);
   const setQty = (key: string, quantity: number) => updateDraft((s) => ({ lines: s.lines.map((l) => (l.key === key && l.kind === "product" ? { ...l, quantity } : l)) }));
   const removeLine = (key: string) => updateDraft((s) => ({ lines: s.lines.filter((l) => l.key !== key) }));
   const fill = useFill();
+  /** Línea a la que se le pidió "otra" y falta saber si va igual o diferente. */
+  const [asking, setAsking] = useState<string | null>(null);
+  const canDiffer = (line: CartLine) => {
+    if (!onAnother) return false;
+    if (line.kind === "combo") return true;
+    const entry = index.sizes.get(line.sizeId);
+    return !!entry && isCustomizable(entry.product, entry.size);
+  };
+  const changeQty = (line: ProductLine, n: number) => { if (n > line.quantity && canDiffer(line)) setAsking(line.key); else { setAsking(null); setQty(line.key, n); } };
+  const same = (line: CartLine) => { setAsking(null); if (line.kind === "product") setQty(line.key, line.quantity + 1); else onRepeat?.(line); };
   if (!lines.length) return <Empty title="El pedido está vacío" icon="cart-outline">Toca un producto del menú para agregarlo.</Empty>;
   return (
     <Stack gap={space.md} style={styles.fill}>
@@ -204,12 +216,22 @@ export function CartPanel({ index, onEdit, onRepeat, onDiscard, readOnly }: { in
             {describeLine(line) ? <T v="caption">{describeLine(line)}</T> : null}
             {!readOnly ? (
               <Row wrap gap={space.sm}>
-                {line.kind === "product" ? <Stepper value={line.quantity} onChange={(n) => setQty(line.key, n)} label={line.productName} /> : null}
+                {line.kind === "product" ? <Stepper value={line.quantity} onChange={(n) => changeQty(line, n)} label={line.productName} /> : null}
                 <View style={styles.fill} />
-                {onRepeat && line.kind === "combo" ? <Button size="sm" variant="ghost" label="Otro igual" accessibilityLabel={`Agregar otro ${line.name} igual`} onPress={() => onRepeat(line)} /> : null}
+                {onRepeat && line.kind === "combo" ? <Button size="sm" variant="ghost" label="Agregar otro" accessibilityLabel={`Agregar otro ${line.name}`} onPress={() => setAsking(line.key)} /> : null}
                 {onEdit ? <Button size="sm" variant="ghost" label="Cambiar" accessibilityLabel={`Cambiar ${line.kind === "product" ? line.productName : line.name}`} onPress={() => onEdit(line)} /> : null}
                 <Button size="sm" variant="ghost" label="Quitar" accessibilityLabel={`Quitar ${line.kind === "product" ? line.productName : line.name}`} onPress={() => removeLine(line.key)} />
               </Row>
+            ) : null}
+            {asking === line.key ? (
+              <View style={styles.ask} accessibilityLiveRegion="polite">
+                <T v="label">{line.kind === "combo" ? "¿Cómo va el otro paquete?" : "¿Cómo va la otra pieza?"}</T>
+                <Row wrap gap={space.sm}>
+                  <Button size="sm" label="Igual" onPress={() => same(line)} />
+                  <Button size="sm" variant="secondary" label={line.kind === "product" && line.flavors.length ? "Con otro sabor" : "Diferente"} onPress={() => { setAsking(null); onAnother?.(line); }} />
+                  <Button size="sm" variant="ghost" label="Cancelar" onPress={() => setAsking(null)} />
+                </Row>
+              </View>
             ) : null}
           </View>
         ))}
@@ -290,5 +312,6 @@ const styles = StyleSheet.create({
   side: { width: 380, borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: c.separator, padding: space.md, backgroundColor: c.bg },
   bottomBar: { position: "absolute", left: 0, right: 0, bottom: 0, padding: space.md, backgroundColor: c.chrome, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.separator, ...webOnly({ backdropFilter: "saturate(180%) blur(20px)" } as object) },
   line: { gap: space.xs, padding: space.md, borderRadius: radius.md, backgroundColor: c.surface },
+  ask: { gap: space.sm, paddingTop: space.sm, marginTop: space.xs, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.separator },
   total: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingTop: space.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.separator },
 });
