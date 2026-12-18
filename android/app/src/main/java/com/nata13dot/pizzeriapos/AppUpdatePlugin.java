@@ -145,7 +145,8 @@ public class AppUpdatePlugin extends Plugin {
     public void download(PluginCall call) {
         String address = call.getString("url", "");
         String expectedHash = call.getString("sha256", "").toLowerCase();
-        long expectedVersion = call.getLong("versionCode", 0L);
+        // No usar call.getLong: devuelve el valor por defecto si el número llegó como Integer (siempre que cabe en 32 bits).
+        long expectedVersion = call.getData().optLong("versionCode", 0L);
         if (!expectedHash.matches("[0-9a-f]{64}") || expectedVersion <= 0) {
             call.reject("La información de la actualización no es válida.", "invalid");
             return;
